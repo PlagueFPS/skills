@@ -88,10 +88,13 @@ To ensure new skills are automatically pulled and made immediately available acr
 Harnesses only discover skills one level deep, but this repository groups some skills (`pstack/`, `frontend/`). Each sync rebuilds a flat index at `~/.local/share/skills-index` with one symlink per skill, top-level or grouped, and removes links to deleted skills. Group skills freely; no top-level symlinks are needed. Skill names must be unique across groups.
 
 The index is symlinked to the following discovery paths:
-- **T3 Code / Antigravity:** `~/.t3/userdata/providers/antigravity/*/config/skills` & `~/.gemini/config/skills`
 - **Claude Code:** `~/.claude/skills`
 - **Cursor:** `~/.cursor/skills`
 - **OpenAI Codex:** `~/.codex/skills`
 - **OpenCode:** `~/.config/opencode/skills`
 - **Standard Agent Skills:** `~/.agents/skills`
 - **Convenience Link:** `~/skills` -> `~/code/skills` (the repository itself)
+
+**T3 Code / Antigravity** enforces a system protection boundary on `$GEMINI_HOME/config/` that blocks `read_file` whenever a symlink under `config/skills` resolves outside `config/skills/`. Instead of symlinking `config/skills`, each sync writes a native Antigravity discovery manifest listing the repository's skill parent directories (`~/code/skills`, `~/code/skills/frontend`, `~/code/skills/pstack`, and any future groups) directly to:
+- `~/.gemini/config/skills.json`
+- `~/.t3/userdata/providers/antigravity/*/config/skills.json`

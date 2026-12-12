@@ -2,12 +2,14 @@
 #
 # scripts/sync-skills.sh
 # Synchronizes the central agent skills repository with origin/main and
-# ensures all harness symlinks (T3 Code, Claude, Cursor, Codex, OpenCode, Gemini/Antigravity)
-# point to a flat index of skills.
+# ensures all harnesses (T3 Code, Claude, Cursor, Codex, OpenCode, Gemini/Antigravity)
+# discover both top-level and grouped skills.
 #
 # Harnesses only discover skills one level deep (<dir>/<name>/SKILL.md), but the
-# repository groups some skills (pstack/, frontend/). The index at $SKILLS_INDEX
-# holds one symlink per skill, so grouped skills stay visible.
+# repository groups some skills (pstack/, frontend/). Most harnesses read a flat
+# symlink index at $SKILLS_INDEX; Antigravity uses config/skills.json manifests
+# pointing directly at the repository's skill parent directories so reads never
+# traverse symlinks out of $GEMINI_HOME/config/.
 #
 
 set -euo pipefail
@@ -68,6 +70,110 @@ ensure_symlink() {
   fi
 }
 
+# Removes $link only if it is a symlink pointing to one of the given targets.
+remove_managed_symlink() {
+  local link="$1"
+  shift
+  if [ ! -L "$link" ]; then
+    return 0
+  fi
+
+  local current_target expected
+  current_target="$(readlink "$link")"
+  for expected in "$@"; do
+    if [ "$current_target" = "$expected" ]; then
+      log "Removing legacy symlink: $link -> $current_target"
+      rm -f "$link"
+      return 0
+    fi
+  done
+}
+
+json_escape() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  printf '%s' "$s"
+}
+
+# Prints each unique parent directory that directly contains skill folders
+# (e.g. $SKILLS_REPO, $SKILLS_REPO/frontend, $SKILLS_REPO/pstack).
+list_skill_parent_dirs() {
+  local skill_dirs="$1"
+  local dir
+  while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
+    dirname "$dir"
+  done <<< "$skill_dirs" | sort -u
+}
+
+render_antigravity_manifest() {
+  local parent_dirs="$1"
+  local first=true
+  local dir escaped
+
+  printf '{\n  "entries": [\n'
+  while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
+    escaped="$(json_escape "$dir")"
+    if [ "$first" = true ]; then
+      first=false
+    else
+      printf ',\n'
+    fi
+    printf '    { "path": "%s" }' "$escaped"
+  done <<< "$parent_dirs"
+  printf '\n  ]\n}\n'
+}
+
+# Configures an Antigravity root ($HOME/.gemini or a T3 Code provider dir) to
+# discover skills via config/skills.json instead of symlinking config/skills.
+# Antigravity's hardcoded protection boundary blocks read_file on paths under
+# $GEMINI_HOME/config/ whose symlink targets resolve outside config/skills/.
+sync_antigravity_root() {
+  local root_dir="$1"
+  local manifest_content="$2"
+  local config_dir="$root_dir/config"
+  local manifest_path="$config_dir/skills.json"
+
+  mkdir -p "$config_dir"
+
+  # Remove legacy managed symlinks that would shadow skills.json and trigger
+  # the $GEMINI_HOME/config/ protection boundary check on read_file.
+  remove_managed_symlink "$config_dir/skills" \
+    "$SKILLS_INDEX" \
+    "$SKILLS_REPO" \
+    "$HOME/.gemini/config/skills"
+  remove_managed_symlink "$root_dir/antigravity-cli/skills" \
+    "$SKILLS_REPO/pstack" \
+    "$HOME/.gemini/antigravity-cli/skills"
+
+  if [ -L "$manifest_path" ]; then
+    log "Replacing symlinked manifest with regular file: $manifest_path"
+    rm -f "$manifest_path"
+  elif [ -d "$manifest_path" ]; then
+    log_err "$manifest_path exists and is a directory. Skipping to avoid data loss."
+    return 1
+  fi
+
+  local current_content=""
+  if [ -f "$manifest_path" ]; then
+    current_content="$(cat "$manifest_path")"
+  fi
+
+  if [ ! -f "$manifest_path" ] || [ "$current_content" != "$manifest_content" ]; then
+    log "Writing Antigravity skills manifest: $manifest_path"
+    local tmp_file
+    tmp_file="$(mktemp "${manifest_path}.tmp.XXXXXX")"
+    if printf '%s\n' "$manifest_content" > "$tmp_file"; then
+      mv "$tmp_file" "$manifest_path"
+    else
+      rm -f "$tmp_file"
+      return 1
+    fi
+  fi
+}
+
 # Prints the directory of every skill: top-level <name>/SKILL.md and grouped
 # <group>/<name>/SKILL.md. Symlinked directories are not followed, hidden
 # directories are skipped, and a skill's own subdirectories are never treated
@@ -91,19 +197,8 @@ list_skill_dirs() {
 }
 
 build_skill_index() {
+  local skill_dirs="$1"
   log "Building skill index at $SKILLS_INDEX..."
-
-  # Scan before touching the index: a failed or empty scan must not prune
-  # working links.
-  local skill_dirs
-  if [ ! -d "$SKILLS_REPO" ] || ! skill_dirs="$(list_skill_dirs)"; then
-    log_err "Could not scan $SKILLS_REPO for skills. Leaving the index unchanged."
-    return 1
-  fi
-  if [ -z "$skill_dirs" ]; then
-    log_err "No skills found in $SKILLS_REPO. Leaving the index unchanged."
-    return 1
-  fi
 
   mkdir -p "$SKILLS_INDEX"
 
@@ -131,7 +226,23 @@ build_skill_index() {
 }
 
 verify_and_link_harnesses() {
-  build_skill_index
+  # Scan before touching the index or manifests: a failed or empty scan must not
+  # prune working links or overwrite valid manifests.
+  local skill_dirs
+  if [ ! -d "$SKILLS_REPO" ] || ! skill_dirs="$(list_skill_dirs)"; then
+    log_err "Could not scan $SKILLS_REPO for skills. Leaving the index and manifests unchanged."
+    return 1
+  fi
+  if [ -z "$skill_dirs" ]; then
+    log_err "No skills found in $SKILLS_REPO. Leaving the index and manifests unchanged."
+    return 1
+  fi
+
+  build_skill_index "$skill_dirs"
+
+  local parent_dirs manifest_content
+  parent_dirs="$(list_skill_parent_dirs "$skill_dirs")"
+  manifest_content="$(render_antigravity_manifest "$parent_dirs")"
 
   log "Verifying harness symlinks..."
 
@@ -142,17 +253,15 @@ verify_and_link_harnesses() {
   ensure_symlink "$SKILLS_INDEX" "$HOME/.codex/skills"
   ensure_symlink "$SKILLS_INDEX" "$HOME/.config/opencode/skills"
   ensure_symlink "$SKILLS_REPO" "$HOME/skills"
-  ensure_symlink "$SKILLS_INDEX" "$HOME/.gemini/config/skills"
-  ensure_symlink "$SKILLS_REPO/pstack" "$HOME/.gemini/antigravity-cli/skills"
+
+  # Standalone Antigravity (CLI, App, IDE)
+  sync_antigravity_root "$HOME/.gemini" "$manifest_content"
 
   # T3 Code Antigravity providers
   if [ -d "$HOME/.t3/userdata/providers/antigravity" ]; then
     for provider_dir in "$HOME/.t3/userdata/providers/antigravity"/*; do
       if [ -d "$provider_dir" ]; then
-        ensure_symlink "$HOME/.gemini/config/skills" "$provider_dir/config/skills"
-        if [ -d "$SKILLS_REPO/pstack" ]; then
-          ensure_symlink "$HOME/.gemini/antigravity-cli/skills" "$provider_dir/antigravity-cli/skills"
-        fi
+        sync_antigravity_root "$provider_dir" "$manifest_content"
       fi
     done
   fi
@@ -360,8 +469,6 @@ show_status() {
     "$HOME/.cursor/skills"
     "$HOME/.codex/skills"
     "$HOME/.config/opencode/skills"
-    "$HOME/.gemini/config/skills"
-    "$HOME/.gemini/antigravity-cli/skills"
   )
 
   for p in "${paths[@]}"; do
@@ -374,18 +481,44 @@ show_status() {
     fi
   done
 
+  echo ""
+  echo "=== Antigravity Manifest Status ==="
+  local expected_manifest=""
+  if [ -n "$skill_dirs" ]; then
+    local parent_dirs
+    parent_dirs="$(list_skill_parent_dirs "$skill_dirs")"
+    expected_manifest="$(render_antigravity_manifest "$parent_dirs")"
+  fi
+
+  local agy_roots=("$HOME/.gemini")
   if [ -d "$HOME/.t3/userdata/providers/antigravity" ]; then
     for provider_dir in "$HOME/.t3/userdata/providers/antigravity"/*; do
       if [ -d "$provider_dir" ]; then
-        local p_skill="$provider_dir/config/skills"
-        if [ -L "$p_skill" ]; then
-          echo "  ✓ T3 Antigravity ($provider_dir): $p_skill -> $(readlink "$p_skill")"
-        else
-          echo "  ✗ T3 Antigravity ($provider_dir): $p_skill missing"
-        fi
+        agy_roots+=("$provider_dir")
       fi
     done
   fi
+
+  local agy_root manifest_path legacy_link
+  for agy_root in "${agy_roots[@]}"; do
+    manifest_path="$agy_root/config/skills.json"
+    if [ -L "$manifest_path" ]; then
+      echo "  ! $manifest_path (symlink; run $(basename "$0") --skip-git to write regular file)"
+    elif [ ! -f "$manifest_path" ]; then
+      echo "  ✗ $manifest_path (missing)"
+    elif [ -z "$expected_manifest" ]; then
+      echo "  ? $manifest_path (exists; scan failed so contents not verified)"
+    elif [ "$(cat "$manifest_path")" != "$expected_manifest" ]; then
+      echo "  ! $manifest_path (out of date; run $(basename "$0") --skip-git to update)"
+    else
+      echo "  ✓ $manifest_path"
+    fi
+
+    legacy_link="$agy_root/config/skills"
+    if [ -L "$legacy_link" ]; then
+      echo "  ! $legacy_link -> $(readlink "$legacy_link") (symlink shadows skills.json and triggers boundary error)"
+    fi
+  done
 
   echo ""
   echo "=== Background Timer Status ==="
