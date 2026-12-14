@@ -40,8 +40,14 @@ the PR's base) and after pairs at desktop and mobile widths, in each theme the
 change touches, with a short note on what changed in each pair. If the repo has
 a screenshot skill, such as `.agents/skills/ui-screenshots` with
 `ui-shots --base <PR base> --page <path>`, use it. Otherwise capture them by
-hand. If images can't be uploaded to the PR, say so in the section and list the
-local screenshot paths in your reply to the user. Never leave the section out
+hand. Upload images directly with `gh pr create --attach <file>` or
+`gh pr edit --attach <file>` (repeatable; append `#<alt text>` to `<file>` for
+alt text). Any matching `![alt](<file>)` reference in the body is automatically
+rewritten to the uploaded GitHub asset URL, so place references inline in the
+`Screenshots` section. Always try `--attach` first instead of assuming `gh`
+can't upload images; only fall back to noting the upload failure in the section
+and listing the local screenshot paths in your reply if `--attach` fails or
+isn't supported in the installed `gh` version. Never leave the section out
 silently. If the diff doesn't change visuals, leave the section out rather than
 adding an empty "N/A" one.
 
