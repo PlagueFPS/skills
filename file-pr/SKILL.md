@@ -56,9 +56,33 @@ changes, for example `Created with <model> in <harness>.` Include subagent
 models that wrote part of the change. Use the model name the harness reports.
 If model identity is unavailable, name the harness without guessing a model.
 
-Before submission, check the title, description, quotes, and attachments for
-secrets and private details.
+Before submission, check the title, description, quotes, attachments, and
+artifacts for secrets and private details.
 
 Open a real PR rather than a draft so review bots run. If `gh pr create` fails
 because the GraphQL rate limit is used up, open it through REST with
 `gh api repos/<owner>/<repo>/pulls -f title=... -f head=... -f base=... -F body=@<file>`.
+
+## Artifacts
+
+Use `gh pr-artifact` to attach supporting Markdown or HTML artifacts directly to
+the PR when they help reviewers understand the change—for example:
+
+- Visual comparisons (such as before/after screenshots or UI demos)
+- Performance analysis
+- Architecture diagrams
+- Code tours
+
+After opening the PR, publish an artifact with `gh pr-artifact publish <pr> <file>`
+(or `--name <name> --body-file <file>`). For Markdown artifacts that reference
+local images or videos, pass `--attach <file>` (repeatable) so matching local
+references are rewritten to uploaded GitHub asset URLs:
+
+```sh
+gh pr-artifact publish <pr> --name <name> --body-file <file> --attach <asset>
+```
+
+Re-publishing with the same name updates the existing artifact rather than
+creating a duplicate. Always try `gh pr-artifact` first; if the extension is not
+installed (`gh extension install github/gh-pr-artifact`) or fails, note the
+failure in your reply instead of skipping it silently.
